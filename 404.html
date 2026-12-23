@@ -20,16 +20,58 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
     o.onerror = () => rej(o.error);
     o.onsuccess = () => { const t = o.result.transaction('k', mode), q = fn(t.objectStore('k')); t.oncomplete = () => { o.result.close(); res(q.result); }; t.onerror = () => rej(t.error); };
   });
-  async function works(key) {
-    const b = await (await fetch('/site.bin', { cache: 'no-cache' })).arrayBuffer();
-    try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: enc.encode('site') }, key, b.slice(12)); return true; } catch (e) { return false; }
+  // The decrypted site, or null if the key is wrong.
+  async function open(key) {
+    const r = await fetch('/site.bin', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('The page could not be loaded. Try again.');
+    const b = await r.arrayBuffer();
+    try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: enc.encode('site') }, key, b.slice(12)); } catch (e) { return null; }
   }
-  async function go(anchor) {
-    await navigator.serviceWorker.register('/sw.js');
-    await navigator.serviceWorker.ready;
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  // For browsers that cannot run sw.js: build the requested page here, with every file it uses taken from the decrypted copy.
+  function direct(data, anchor) {
+    const n = new DataView(data).getUint32(0), start = 4 + n, head = JSON.parse(new TextDecoder().decode(data.slice(4, start))), made = {};
+    const text = (p) => new TextDecoder().decode(data.slice(start + head[p][0], start + head[p][0] + head[p][1]));
+    const inCSS = (css, base) => css.replace(/url\((["']?)([^"')]+)\1\)/g, (m, q, u) => { const v = local(u, base); return v === u ? m : 'url("' + v + '")'; });
+    const blob = (p) => made[p] || (made[p] = URL.createObjectURL(new Blob([p.endsWith('.css') ? inCSS(text(p), p) : data.slice(start + head[p][0], start + head[p][0] + head[p][1])], { type: head[p][2] })));
+    function local(u, base) {
+      try { const x = new URL(u, new URL(base || '/', location.origin)), p = decodeURIComponent(x.pathname); return x.origin === location.origin && head[p] && !p.endsWith('.html') ? blob(p) : u; } catch (e) { return u; }
+    }
+    history.replaceState(null, '', here + (anchor || ''));
+    let path = decodeURIComponent(location.pathname);
+    if (path.endsWith('/')) path += 'index.html';
+    if (!head[path]) { document.body.textContent = 'Not found'; return; }
+    if (!path.endsWith('.html')) {
+      const name = path.split('/').pop();
+      document.title = name;
+      if (head[path][2] === 'application/pdf' && !navigator.pdfViewerEnabled) {
+        const a = document.createElement('a'); a.href = blob(path); a.download = name; a.textContent = 'Download ' + name; document.body.replaceChildren(a);
+      } else {
+        const f = document.createElement('iframe'); f.src = blob(path); f.title = name; f.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;background:#fff'; document.body.replaceChildren(f);
+      }
+      return;
+    }
+    for (const C of [HTMLImageElement, HTMLMediaElement, HTMLSourceElement, HTMLTrackElement]) {
+      const d = Object.getOwnPropertyDescriptor(C.prototype, 'src');
+      Object.defineProperty(C.prototype, 'src', { ...d, set(v) { d.set.call(this, local(String(v))); } });
+    }
+    const set = CSSStyleDeclaration.prototype.setProperty;
+    CSSStyleDeclaration.prototype.setProperty = function (k, v, i) { set.call(this, k, inCSS(String(v)), i || ''); };
+    const page = new DOMParser().parseFromString(text(path), 'text/html');
+    for (const e of page.querySelectorAll('script[src],img[src],source[src]')) e.setAttribute('src', local(e.getAttribute('src')));
+    for (const e of page.querySelectorAll('link[rel="stylesheet"],link[rel~="icon"]')) e.setAttribute('href', local(e.getAttribute('href')));
+    document.open();
+    addEventListener('load', () => { const t = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); });
+    document.write('<!DOCTYPE html>' + page.documentElement.outerHTML);
+    document.close();
+  }
+  async function go(data, anchor) {
     const n = +(sessionStorage.getItem('n') || 0);
-    if (n > 2) { sessionStorage.removeItem('n'); throw new Error('This browser blocked the page. Close private browsing and try again.'); }
+    try {
+      if (n > 2) throw new Error('sw.js does not take over');
+      await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+    } catch (e) { sessionStorage.removeItem('n'); return direct(data, anchor); }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
     sessionStorage.setItem('n', n + 1);
     history.replaceState(null, '', here + (anchor || ''));
     location.reload();
@@ -37,16 +79,17 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
   async function unlock(text) {
     const base = await crypto.subtle.importKey('raw', enc.encode(text.trim()), 'PBKDF2', false, ['deriveKey']);
     const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', iterations: 2000000, salt: Uint8Array.from(atob('eYAbNyomincIVfIF5UDtFQ=='), (c) => c.charCodeAt(0)) }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-    if (!await works(key)) throw new Error('That key is not correct.');
+    const data = await open(key);
+    if (!data) throw new Error('That key is not correct.');
     await db('readwrite', (s) => s.put(key, 'key'));
-    await go();
+    await go(data);
   }
   const show = (m) => { $('lock').hidden = false; $('e').textContent = m || ''; };
-  document.querySelector('form').addEventListener('submit', (ev) => { ev.preventDefault(); const b = $('b'); if (b.disabled) return; b.disabled = true; b.textContent = 'Opening…'; $('e').textContent = ''; unlock($('k').value).catch((x) => show(x.message)).finally(() => { b.disabled = false; b.textContent = 'Open'; }); });
-  addEventListener('hashchange', () => location.reload());
+  document.querySelector('form').addEventListener('submit', (ev) => { ev.preventDefault(); const b = $('b'); if (b.disabled) return; b.disabled = true; b.textContent = 'Opening…'; $('e').textContent = ''; unlock($('k').value).catch((x) => show(x.message)).finally(() => { if (b.isConnected) { b.disabled = false; b.textContent = 'Open'; } }); });
   try {
     const key = await db('readonly', (s) => s.get('key'));
-    if (key && await works(key)) return await go(hash);
+    const data = key && await open(key);
+    if (data) return await go(data, hash);
     show();
   } catch (x) { show(x.message); }
 })();
