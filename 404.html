@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Private page</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1026;color:#efe8f6;font:17px/1.6 Cochin,Georgia,serif}
+main{width:min(26rem,86vw)}h1{font-size:1.7rem;font-weight:600;margin:0 0 .4rem}p{margin:0 0 1.2rem;color:#cbbfd8}
+label{display:block;margin-bottom:.35rem}input{box-sizing:border-box;width:100%;padding:.65rem .75rem;font:inherit;color:inherit;background:#2a1c39;border:1px solid #7d6a93;border-radius:4px}
+button{margin-top:.8rem;padding:.55rem 1.2rem;font:inherit;color:#1b1026;background:#d9c7f0;border:0;border-radius:4px;cursor:pointer}
+input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offset:2px}#e{color:#ffb9b0;min-height:1.6em;margin:.7rem 0 0}[hidden]{display:none}
+</style></head><body>
+<main id="lock" hidden><h1>This page is private</h1><p>Enter the access key to open it. This browser will remember it.</p>
+<form><label for="k">Access key</label><input id="k" type="password" autocomplete="current-password" required><button id="b">Open</button><p id="e" role="alert"></p></form></main>
+<script>
+(async () => {
+  const $ = (id) => document.getElementById(id), enc = new TextEncoder();
+  const atUnlock = location.pathname === '/unlock.html', here = atUnlock ? '/' : location.pathname + location.search, hash = location.hash;
+  const db = (mode, fn) => new Promise((res, rej) => {
+    const o = indexedDB.open('site-key', 1);
+    o.onupgradeneeded = () => o.result.createObjectStore('k');
+    o.onerror = () => rej(o.error);
+    o.onsuccess = () => { const t = o.result.transaction('k', mode), q = fn(t.objectStore('k')); t.oncomplete = () => { o.result.close(); res(q.result); }; t.onerror = () => rej(t.error); };
+  });
+  async function works(key) {
+    const b = await (await fetch('/site.bin', { cache: 'no-cache' })).arrayBuffer();
+    try { await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: enc.encode('site') }, key, b.slice(12)); return true; } catch (e) { return false; }
+  }
+  async function go(anchor) {
+    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    const n = +(sessionStorage.getItem('n') || 0);
+    if (n > 2) { sessionStorage.removeItem('n'); throw new Error('This browser blocked the page. Close private browsing and try again.'); }
+    sessionStorage.setItem('n', n + 1);
+    history.replaceState(null, '', here + (anchor || ''));
+    location.reload();
+  }
+  async function unlock(text) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(text.trim()), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', iterations: 2000000, salt: Uint8Array.from(atob('eYAbNyomincIVfIF5UDtFQ=='), (c) => c.charCodeAt(0)) }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    if (!await works(key)) throw new Error('That key is not correct.');
+    await db('readwrite', (s) => s.put(key, 'key'));
+    await go();
+  }
+  const show = (m) => { $('lock').hidden = false; $('e').textContent = m || ''; };
+  document.querySelector('form').addEventListener('submit', (ev) => { ev.preventDefault(); const b = $('b'); if (b.disabled) return; b.disabled = true; b.textContent = 'Opening…'; $('e').textContent = ''; unlock($('k').value).catch((x) => show(x.message)).finally(() => { b.disabled = false; b.textContent = 'Open'; }); });
+  addEventListener('hashchange', () => location.reload());
+  try {
+    const key = await db('readonly', (s) => s.get('key'));
+    if (key && await works(key)) return await go(hash);
+    show();
+  } catch (x) { show(x.message); }
+})();
+</script></body></html>
