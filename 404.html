@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Private page</title>
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Pengfei Xiao</title>
 <style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1026;color:#efe8f6;font:17px/1.6 Cochin,Georgia,serif}
 main{width:min(26rem,86vw)}h1{font-size:1.7rem;font-weight:600;margin:0 0 .4rem}p{margin:0 0 1.2rem;color:#cbbfd8}
@@ -8,8 +8,8 @@ label{display:block;margin-bottom:.35rem}input{box-sizing:border-box;width:100%;
 button{margin-top:.8rem;padding:.55rem 1.2rem;font:inherit;color:#1b1026;background:#d9c7f0;border:0;border-radius:4px;cursor:pointer}
 input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offset:2px}#e{color:#ffb9b0;min-height:1.6em;margin:.7rem 0 0}[hidden]{display:none}
 </style></head><body>
-<main id="lock" hidden><h1>This page is private</h1><p>Enter the access key to open it. This browser will remember it.</p>
-<form><label for="k">Access key</label><input id="k" type="password" autocomplete="current-password" required><button id="b">Open</button><p id="e" role="alert"></p></form></main>
+<main id="lock" hidden><h1>Pengfei Xiao</h1><p>This website is private. Enter the password to open it. This browser will remember it.</p>
+<form><label for="k">Password</label><input id="k" type="password" autocomplete="current-password" required><button id="b">Open</button><p id="e" role="alert"></p></form></main>
 <script>
 (async () => {
   const $ = (id) => document.getElementById(id), enc = new TextEncoder();
@@ -78,9 +78,9 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
   }
   async function unlock(text) {
     const base = await crypto.subtle.importKey('raw', enc.encode(text.trim()), 'PBKDF2', false, ['deriveKey']);
-    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', iterations: 2000000, salt: Uint8Array.from(atob('eYAbNyomincIVfIF5UDtFQ=='), (c) => c.charCodeAt(0)) }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', iterations: 2000000, salt: Uint8Array.from(atob('pSDLyHpTLQ6x9Hat5qUtjg=='), (c) => c.charCodeAt(0)) }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const data = await open(key);
-    if (!data) throw new Error('That key is not correct.');
+    if (!data) throw new Error('That password is not correct.');
     await db('readwrite', (s) => s.put(key, 'key'));
     await go(data);
   }
