@@ -6,26 +6,52 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b102
 main{width:min(26rem,86vw)}h1{font-size:1.7rem;font-weight:600;margin:0 0 .4rem}p{margin:0 0 1.2rem;color:#cbbfd8}
 label{display:block;margin-bottom:.35rem}input{box-sizing:border-box;width:100%;padding:.65rem .75rem;font:inherit;color:inherit;background:#2a1c39;border:1px solid #7d6a93;border-radius:4px}
 button{margin-top:.8rem;padding:.55rem 1.2rem;font:inherit;color:#1b1026;background:#d9c7f0;border:0;border-radius:4px;cursor:pointer}
-input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offset:2px}#e{color:#ffb9b0;min-height:1.6em;margin:.7rem 0 0}[hidden]{display:none}
+input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offset:2px}#e{color:#ffb9b0;min-height:1.6em;margin:.7rem 0 0}[hidden]{display:none}a{color:#d9c7f0}
 </style></head><body>
+<noscript><p>This page needs JavaScript. Please switch it on and reload the page.</p></noscript>
 <main id="lock" hidden><h1>Pengfei Xiao</h1><p>This website is private. Enter the password to open it. This browser will remember it.</p>
 <form><label for="k">Password</label><input id="k" type="password" autocomplete="current-password" required><button id="b">Open</button><p id="e" role="alert"></p></form></main>
 <script>
 (async () => {
   const $ = (id) => document.getElementById(id), enc = new TextEncoder();
-  const atUnlock = location.pathname === '/unlock.html', here = atUnlock ? '/' : location.pathname + location.search, hash = location.hash;
+  const atUnlock = location.pathname === '/unlock.html', here = atUnlock ? '/' : location.pathname.replace(/^\/+/, '/') + location.search, hash = location.hash;
   const db = (mode, fn) => new Promise((res, rej) => {
     const o = indexedDB.open('site-key', 1);
     o.onupgradeneeded = () => o.result.createObjectStore('k');
     o.onerror = () => rej(o.error);
-    o.onsuccess = () => { const t = o.result.transaction('k', mode), q = fn(t.objectStore('k')); t.oncomplete = () => { o.result.close(); res(q.result); }; t.onerror = () => rej(t.error); };
+    o.onsuccess = () => {
+      try {
+        const t = o.result.transaction('k', mode), q = fn(t.objectStore('k'));
+        t.oncomplete = () => { o.result.close(); res(q.result); }; t.onerror = t.onabort = () => rej(t.error);
+      } catch (x) { o.result.close(); rej(x); }
+    };
+    setTimeout(rej, 3000, new Error('The browser storage does not answer.'));
   });
+  const toKey = (raw) => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  // The encrypted site. It is requested while the password is being typed.
+  let file = null;
+  const load = (again) => file || (file = (async () => {
+    // A download that stands still for 10 s is given up, a second one after 60 s. The seconds count only while the page runs.
+    const stop = new AbortController(); let idle = 0;
+    const timer = setInterval(() => { if (++idle > (again ? 60 : 10)) stop.abort(); }, 1000);
+    try {
+      const r = await fetch('/site.bin', { cache: 'no-cache', signal: stop.signal });
+      if (!r.ok) throw new Error('status ' + r.status);
+      const copy = r.clone(), from = r.body.getReader(), parts = [];
+      for (let x; !(x = await from.read()).done; idle = 0) parts.push(x.value);
+      return { copy, bytes: await new Response(new Blob(parts)).arrayBuffer(), time: Date.now() };
+    } finally { clearInterval(timer); }
+  })().catch(() => { file = null; throw new Error('The page could not be loaded. Try again.'); }));
   // The decrypted site, or null if the key is wrong.
   async function open(key) {
-    const r = await fetch('/site.bin', { cache: 'no-cache' });
-    if (!r.ok) throw new Error('The page could not be loaded. Try again.');
-    const b = await r.arrayBuffer();
-    try { return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: enc.encode('site') }, key, b.slice(12)); } catch (e) { return null; }
+    const f = await load().catch(load), b = f.bytes; // one new try if the first download failed
+    let data; try { data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: enc.encode('site') }, key, b.slice(12)); } catch (e) {
+      if (Date.now() - f.time < 60000) return null;
+      file = null; return open(key); // the site may have changed while this page was open
+    }
+    // sw.js opens this copy, so the file is not downloaded twice.
+    try { await Promise.race([caches.open('site-v2').then((c) => c.put('/site.bin', f.copy)), new Promise((res) => setTimeout(res, 3000))]); } catch (e) {}
+    return data;
   }
   // For browsers that cannot run sw.js: build the requested page here, with every file it uses taken from the decrypted copy.
   function direct(data, anchor) {
@@ -37,9 +63,15 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
       try { const x = new URL(u, new URL(base || '/', location.origin)), p = decodeURIComponent(x.pathname); return x.origin === location.origin && head[p] && !p.endsWith('.html') ? blob(p) : u; } catch (e) { return u; }
     }
     history.replaceState(null, '', here + (anchor || ''));
-    let path = decodeURIComponent(location.pathname);
+    let path = location.pathname;
+    try { path = decodeURIComponent(path); } catch (e) {}
     if (path.endsWith('/')) path += 'index.html';
-    if (!head[path]) { document.body.textContent = 'Not found'; return; }
+    if (!head[path]) {
+      // A page is also found without .html, in capitals, or with punctuation that a chat program added to the link.
+      const m = path.toLowerCase().match(/^\/+([a-z0-9-]+)/), near = m && '/' + m[1] + '.html';
+      if (!head[near]) { document.title = 'Not found'; $('lock').innerHTML = '<h1>Not found</h1><p>There is no page at this address. <a href="/">Open the homepage</a></p>'; $('lock').hidden = false; return; }
+      path = near; history.replaceState(null, '', path + location.search + (anchor || ''));
+    }
     if (!path.endsWith('.html')) {
       const name = path.split('/').pop();
       document.title = name;
@@ -65,30 +97,34 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
     document.close();
   }
   async function go(data, anchor) {
-    const n = +(sessionStorage.getItem('n') || 0);
     try {
+      const n = +(sessionStorage.getItem('n') || 0);
+      sessionStorage.setItem('n', n > 2 ? 0 : n + 1);
       if (n > 2) throw new Error('sw.js does not take over');
-      await navigator.serviceWorker.register('/sw.js');
-      await navigator.serviceWorker.ready;
-    } catch (e) { sessionStorage.removeItem('n'); return direct(data, anchor); }
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-    sessionStorage.setItem('n', n + 1);
-    history.replaceState(null, '', here + (anchor || ''));
-    location.reload();
+      await Promise.race([navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready), new Promise((res, rej) => setTimeout(rej, 5000))]);
+    } catch (e) { return direct(data, anchor); }
+    if (!anchor) { history.replaceState(null, '', here); location.reload(); return; }
+    // A reload would stay at the top of the page, so go to the anchor from a slightly different address.
+    history.replaceState(null, '', here + (here.includes('?') ? '&' : '?') + 'open');
+    location.replace(here + anchor);
   }
   async function unlock(text) {
-    const base = await crypto.subtle.importKey('raw', enc.encode(text.trim()), 'PBKDF2', false, ['deriveKey']);
-    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', iterations: 2000000, salt: Uint8Array.from(atob('pSDLyHpTLQ6x9Hat5qUtjg=='), (c) => c.charCodeAt(0)) }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-    const data = await open(key);
+    // A copied password can carry spaces or invisible characters.
+    const base = await crypto.subtle.importKey('raw', enc.encode(text.replace(/\p{Cf}/gu, '').trim()), 'PBKDF2', false, ['deriveBits']);
+    const raw = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', iterations: 2000000, salt: Uint8Array.from(atob('pSDLyHpTLQ6x9Hat5qUtjg=='), (c) => c.charCodeAt(0)) }, base, 256);
+    const key = await toKey(raw), data = await open(key);
     if (!data) throw new Error('That password is not correct.');
-    await db('readwrite', (s) => s.put(key, 'key'));
-    await go(data);
+    // Where the browser cannot store a key object, store its bytes. Where it stores nothing, build the page here.
+    try { await db('readwrite', (s) => s.put(key, 'key')); } catch (x) {
+      try { await db('readwrite', (s) => s.put(raw, 'key')); } catch (y) { return direct(data, hash); }
+    }
+    await go(data, hash);
   }
-  const show = (m) => { $('lock').hidden = false; $('e').textContent = m || ''; };
-  document.querySelector('form').addEventListener('submit', (ev) => { ev.preventDefault(); const b = $('b'); if (b.disabled) return; b.disabled = true; b.textContent = 'Opening…'; $('e').textContent = ''; unlock($('k').value).catch((x) => show(x.message)).finally(() => { if (b.isConnected) { b.disabled = false; b.textContent = 'Open'; } }); });
+  const show = (m) => { $('lock').hidden = false; $('e').textContent = m || ''; load().catch(() => {}); };
+  document.querySelector('form').addEventListener('submit', (ev) => { ev.preventDefault(); const b = $('b'); if (b.disabled) return; b.disabled = true; b.textContent = 'Opening…'; $('e').textContent = ''; unlock($('k').value).catch((x) => { show(x.message); b.disabled = false; b.textContent = 'Open'; }); });
   try {
-    const key = await db('readonly', (s) => s.get('key'));
-    const data = key && await open(key);
+    const saved = await db('readonly', (s) => s.get('key')).catch(() => null);
+    const data = saved && await open(saved instanceof ArrayBuffer ? await toKey(saved) : saved);
     if (data) return await go(data, hash);
     show();
   } catch (x) { show(x.message); }
