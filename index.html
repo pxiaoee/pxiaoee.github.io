@@ -35,11 +35,15 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
     const stop = new AbortController(); let idle = 0;
     const timer = setInterval(() => { if (++idle > (again ? 60 : 10)) stop.abort(); }, 1000);
     try {
-      const r = await fetch('/site.bin', { cache: 'no-cache', signal: stop.signal });
-      if (!r.ok) throw new Error('status ' + r.status);
-      const copy = r.clone(), from = r.body.getReader(), parts = [];
-      for (let x; !(x = await from.read()).done; idle = 0) parts.push(x.value);
-      return { copy, bytes: await new Response(new Blob(parts)).arrayBuffer(), time: Date.now() };
+      // pack.json names the parts of the encrypted file.
+      const get = async (u, o) => { const r = await fetch(u, { ...o, signal: stop.signal }); if (!r.ok) throw new Error('status ' + r.status); return r; };
+      const names = await (await get('/pack.json', { cache: 'no-cache' })).json();
+      const all = new Blob(await Promise.all(names.map(async (n) => {
+        const from = (await get('/' + n)).body.getReader(), got = [];
+        for (let x; !(x = await from.read()).done; idle = 0) got.push(x.value);
+        return new Blob(got);
+      })));
+      return { copy: new Response(all, { headers: { 'x-pack': names.join(' ') } }), bytes: await new Response(all).arrayBuffer(), time: Date.now() };
     } finally { clearInterval(timer); }
   })().catch(() => { file = null; throw new Error('The page could not be loaded. Try again.'); }));
   // The decrypted site, or null if the key is wrong.
@@ -50,7 +54,7 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
       file = null; return open(key); // the site may have changed while this page was open
     }
     // sw.js opens this copy, so the file is not downloaded twice.
-    try { await Promise.race([caches.open('site-v2').then((c) => c.put('/site.bin', f.copy)), new Promise((res) => setTimeout(res, 3000))]); } catch (e) {}
+    try { await Promise.race([caches.open('site-v3').then((c) => c.put('/pack.bin', f.copy)), new Promise((res) => setTimeout(res, 3000))]); } catch (e) {}
     return data;
   }
   // For browsers that cannot run sw.js: build the requested page here, with every file it uses taken from the decrypted copy.
@@ -90,7 +94,7 @@ input:focus-visible,button:focus-visible{outline:2px solid #e2c27a;outline-offse
     CSSStyleDeclaration.prototype.setProperty = function (k, v, i) { set.call(this, k, inCSS(String(v)), i || ''); };
     const page = new DOMParser().parseFromString(text(path), 'text/html');
     for (const e of page.querySelectorAll('script[src],img[src],source[src]')) e.setAttribute('src', local(e.getAttribute('src')));
-    for (const e of page.querySelectorAll('link[rel="stylesheet"],link[rel~="icon"]')) e.setAttribute('href', local(e.getAttribute('href')));
+    for (const e of page.querySelectorAll('link[rel="stylesheet"],link[rel~="icon"],image[href]')) e.setAttribute('href', local(e.getAttribute('href')));
     document.open();
     addEventListener('load', () => { const t = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); });
     document.write('<!DOCTYPE html>' + page.documentElement.outerHTML);
